@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+sudo -u postgres psql -v ON_ERROR_STOP=1 -c "DROP DATABASE IF EXISTS test;"
+sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE DATABASE test;"
+sudo -u postgres psql -v ON_ERROR_STOP=1 -t test < create.sql
+sudo -u postgres psql -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS pg_yaap;" test
+
+enabled="$(sudo -u postgres psql -v ON_ERROR_STOP=1 --tuples-only --no-align -c "SHOW pg_yaap.enabled;" test)"
+if [[ "${enabled}" != "on" ]]; then
+  echo "Expected pg_yaap.enabled = on in test DB, got '${enabled}'" >&2
+  exit 1
+fi
+
+# COPY FREEZE requires the table to be created or truncated in the current
+# subtransaction; wrap TRUNCATE + \copy in a single transaction.
+sudo -u postgres psql -v ON_ERROR_STOP=1 -q test <<EOF
+BEGIN;
+TRUNCATE TABLE hits;
+\copy hits FROM '$(pwd)/hits.tsv' WITH FREEZE;
+COMMIT;
+EOF
+
+sudo -u postgres psql -v ON_ERROR_STOP=1 -q -t -c "VACUUM ANALYZE hits;" test
+rm -f hits.tsv
+sync
