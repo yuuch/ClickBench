@@ -72,8 +72,8 @@ shared_buffers_kb="$((mem_kb / 4))"
 effective_cache_kb="$((mem_kb - shared_buffers_kb))"
 threads="$(nproc)"
 cpus=$(( threads > 1 ? threads / 2 : 1 ))
-max_workers="$((threads * 4 + 32))"
-yaap_mem_mb="$((mem_mb / 4))"
+max_workers="$((threads * 8 + 32))"
+yaap_mem_mb="$((mem_mb / 8))"
 if (( yaap_mem_mb < 256 )); then
   yaap_mem_mb=256
 fi

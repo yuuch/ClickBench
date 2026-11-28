@@ -1,0 +1,105 @@
+name: "Test pg_yaap on Ubuntu 24.04"
+
+on:
+  push:
+    branches: ["ci/**"]
+  workflow_dispatch:
+    inputs:
+      pg_yaap_ref:
+        description: "pg_yaap git branch or tag to build"
+        required: false
+        default: "feat/clickbench-support"
+      sample_rows:
+        description: "Number of rows streamed from hits.tsv.gz"
+        required: false
+        default: "500000"
+
+jobs:
+  clickbench-yaap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Validate ClickBench scripts and metadata
+        run: |
+          bash -n pg_yaap/benchmark.sh pg_yaap/check pg_yaap/data-size pg_yaap/install pg_yaap/load pg_yaap/query pg_yaap/start pg_yaap/stop
+          python3 validate-results.py
+
+      - name: Stream ClickBench TSV sample
+        env:
+          SAMPLE_ROWS: ${{ github.event.inputs.sample_rows || '500000' }}
+        run: |
+          python3 - <<'PY'
+          import os, urllib.request, zlib
+          url = "https://datasets.clickhouse.com/hits_compatible/hits.tsv.gz"
+          target_rows = int(os.environ["SAMPLE_ROWS"])
+          out_path = "pg_yaap/hits.tsv"
+          dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
+          written = 0
+          buf = b""
+          with urllib.request.urlopen(url, timeout=60) as resp, open(out_path, "wb") as out:
+              while written < target_rows:
+                  chunk = resp.read(262144)
+                  if not chunk:
+                      break
+                  buf += dec.decompress(chunk)
+                  while written < target_rows:
+                      nl = buf.find(b"\n")
+                      if nl == -1:
+                      # keep partial line in buf
+                          break
+                      out.write(buf[: nl + 1])
+                      buf = buf[nl + 1 :]
+                      written += 1
+          assert written == target_rows, f"expected {target_rows} rows, got {written}"
+          print(f"Streamed {written} rows into {out_path} ({os.path.getsize(out_path)} bytes)")
+          PY
+
+      - name: Run pg_yaap ClickBench workflow
+        env:
+          PG_YAAP_REF: ${{ github.event.inputs.pg_yaap_ref || 'feat/clickbench-support' }}
+          BENCH_DOWNLOAD_SCRIPT: ""
+          BENCH_TRIES: "3"
+          BENCH_STARTUP_TRIES: "3"
+          BENCH_CONCURRENT_CONNECTIONS: "10"
+          BENCH_CONCURRENT_DURATION: "30"
+        run: |
+          cd pg_yaap
+          ./benchmark.sh 2>&1 | tee ../yaap_ci.log
+
+      - name: Verify all 43 queries and concurrent QPS passed
+        run: |
+          python3 - <<'PY'
+          import csv, re
+          from pathlib import Path
+
+          rows = list(csv.reader(Path("pg_yaap/result.csv").open()))
+          assert len(rows) == 43 * 3, f"expected 129 rows in result.csv, got {len(rows)}"
+          nulls = [r for r in rows if len(r) < 3 or r[2] == "null"]
+          assert not nulls, f"failed/null query timings: {nulls[:10]}"
+
+          log = Path("yaap_ci.log").read_text()
+          for key in ("Load time:", "Startup time:", "Data size:", "Concurrent QPS:", "Concurrent error ratio:"):
+              m = re.search(rf"^{re.escape(key)}\s*(.+)$", log, re.M)
+              assert m and m.group(1).strip() != "null", f"missing or null metric: {key}"
+              print(key, m.group(1).strip())
+          err_m = re.search(r"^Concurrent error ratio:\s*(.+)$", log, re.M)
+          assert float(err_m.group(1).strip()) == 0.0, f"concurrent errors detected: {err_m.group(1)}"
+          print("ALL CHECKS PASSED: 43x3 OK, 0 concurrent errors")
+          PY
+
+      - name: Upload benchmark logs and PostgreSQL server log
+        if: always()
+        run: |
+          mkdir -p ci-artifacts
+          cp -f yaap_ci.log ci-artifacts/ 2>/dev/null || true
+          cp -f pg_yaap/result.csv ci-artifacts/ 2>/dev/null || true
+          sudo cp -f /var/log/postgresql/postgresql-18-main.log ci-artifacts/ 2>/dev/null || true
+          sudo chmod a+r ci-artifacts/* 2>/dev/null || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pg-yaap-ubuntu24-logs
+          path: ci-artifacts/
