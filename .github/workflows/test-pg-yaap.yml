@@ -77,8 +77,31 @@ jobs:
           BENCH_CONCURRENT_CONNECTIONS: "10"
           BENCH_CONCURRENT_DURATION: "30"
         run: |
+          set -euo pipefail
           cd pg_yaap
-          ./benchmark.sh 2>&1 | tee ../yaap_ci.log
+          # Source benchmark-common.sh instead of exec'ing ./benchmark.sh so CI can
+          # override only bench_load's 5 GB full-dataset guard for the 500k-row
+          # sample while keeping every pg_yaap/* script and benchmark step identical.
+          # shellcheck source=../lib/benchmark-common.sh
+          source ../lib/benchmark-common.sh
+          bench_load() {
+            local start_t end_t size
+            start_t=$(date +%s.%N)
+            ./load
+            sync
+            end_t=$(date +%s.%N)
+            awk -v s="$start_t" -v e="$end_t" 'BEGIN { printf "Load time: %.3f\n", e - s }'
+            if ! ./check >/dev/null 2>&1; then
+              echo "bench: ./check failed after ./load" >&2
+              return 1
+            fi
+            size=$(./data-size 2>/dev/null || echo 0)
+            if ! [[ "$size" =~ ^[0-9]+$ ]] || [ "$size" -lt 50000000 ]; then
+              echo "bench: sampled data-size after load is '${size}' (<50 MB)" >&2
+              return 1
+            fi
+          }
+          bench_main 2>&1 | tee ../yaap_ci.log
 
       - name: Verify all 43 queries and concurrent QPS passed
         run: |
@@ -100,6 +123,16 @@ jobs:
           assert float(err_m.group(1).strip()) == 0.0, f"concurrent errors detected: {err_m.group(1)}"
           print("ALL CHECKS PASSED: 43x3 OK, 0 concurrent errors")
           PY
+
+      - name: Dump tail of logs on failure
+        if: failure()
+        run: |
+          echo "=== yaap_ci.log (tail) ==="
+          tail -n 120 yaap_ci.log 2>/dev/null || true
+          echo "=== pg_yaap/result.csv (non-numeric) ==="
+          grep -E ',null$' pg_yaap/result.csv 2>/dev/null || true
+          echo "=== postgresql-18-main.log (tail) ==="
+          sudo tail -n 80 /var/log/postgresql/postgresql-18-main.log 2>/dev/null || true
 
       - name: Upload benchmark logs and PostgreSQL server log
         if: always()
