@@ -32,28 +32,39 @@ jobs:
           SAMPLE_ROWS: ${{ github.event.inputs.sample_rows || '500000' }}
         run: |
           python3 - <<'PY'
-          import os, urllib.request, zlib
+          import os, subprocess, zlib
           url = "https://datasets.clickhouse.com/hits_compatible/hits.tsv.gz"
           target_rows = int(os.environ["SAMPLE_ROWS"])
           out_path = "pg_yaap/hits.tsv"
           dec = zlib.decompressobj(16 + zlib.MAX_WBITS)
           written = 0
           buf = b""
-          with urllib.request.urlopen(url, timeout=60) as resp, open(out_path, "wb") as out:
-              while written < target_rows:
-                  chunk = resp.read(262144)
-                  if not chunk:
-                      break
-                  buf += dec.decompress(chunk)
+          proc = subprocess.Popen(["curl", "-fsSL", url], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+          try:
+              with open(out_path, "wb") as out:
                   while written < target_rows:
-                      nl = buf.find(b"\n")
-                      if nl == -1:
-                      # keep partial line in buf
+                      chunk = proc.stdout.read(262144)
+                      if not chunk:
                           break
-                      out.write(buf[: nl + 1])
-                      buf = buf[nl + 1 :]
-                      written += 1
-          assert written == target_rows, f"expected {target_rows} rows, got {written}"
+                      buf += dec.decompress(chunk)
+                      while written < target_rows:
+                          nl = buf.find(b"\n")
+                          if nl == -1:
+                              # keep partial line in buf
+                              break
+                          out.write(buf[: nl + 1])
+                          buf = buf[nl + 1 :]
+                          written += 1
+          finally:
+              if proc.stdout:
+                  proc.stdout.close()
+              if proc.poll() is None:
+                  proc.terminate()
+              proc.wait()
+              err = proc.stderr.read() if proc.stderr else b""
+              if proc.stderr:
+                  proc.stderr.close()
+          assert written == target_rows, f"expected {target_rows} rows, got {written} (curl stderr: {err.decode(errors='replace')})"
           print(f"Streamed {written} rows into {out_path} ({os.path.getsize(out_path)} bytes)")
           PY
 
