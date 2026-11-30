@@ -8,7 +8,7 @@ on:
       pg_yaap_ref:
         description: "pg_yaap git branch or tag to build"
         required: false
-        default: "branch4clickbench"
+        default: "v0.0.2"
       sample_rows:
         description: "Number of rows streamed from hits.tsv.gz"
         required: false
@@ -70,7 +70,7 @@ jobs:
 
       - name: Run pg_yaap ClickBench workflow
         env:
-          PG_YAAP_REF: ${{ github.event.inputs.pg_yaap_ref || 'branch4clickbench' }}
+          PG_YAAP_REF: ${{ github.event.inputs.pg_yaap_ref || 'v0.0.2' }}
           BENCH_DOWNLOAD_SCRIPT: ""
           BENCH_TRIES: "3"
           BENCH_STARTUP_TRIES: "3"
