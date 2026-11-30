@@ -12,12 +12,24 @@ if [[ "${enabled}" != "on" ]]; then
   exit 1
 fi
 
+load_file="$(pwd)/hits.tsv"
+tmp_dir=""
+if ! sudo -u postgres test -r "${load_file}"; then
+  tmp_dir="/tmp/pg_yaap_load.$$"
+  mkdir -p "${tmp_dir}"
+  chmod 755 "${tmp_dir}"
+  load_file="${tmp_dir}/hits.tsv"
+  ln -f hits.tsv "${load_file}" 2>/dev/null || mv -f hits.tsv "${load_file}"
+  chmod 644 "${load_file}"
+fi
+trap '[ -n "${tmp_dir}" ] && rm -rf "${tmp_dir}"' EXIT
+
 # COPY FREEZE requires the table to be created or truncated in the current
 # subtransaction; wrap TRUNCATE + \copy in a single transaction.
 sudo -u postgres psql -v ON_ERROR_STOP=1 -q test <<EOF
 BEGIN;
 TRUNCATE TABLE hits;
-\copy hits FROM '$(pwd)/hits.tsv' WITH FREEZE;
+\copy hits FROM '${load_file}' WITH FREEZE;
 COMMIT;
 EOF
 
