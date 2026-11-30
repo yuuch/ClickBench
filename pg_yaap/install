@@ -32,6 +32,21 @@ sudo apt-get install -y \
   "postgresql-client-${PGVERSION}" \
   "postgresql-server-dev-${PGVERSION}"
 
+# Some runner images preinstall postgresql-common with create_main_cluster = false,
+# so installing postgresql-<ver> does not initialize the default main cluster.
+if [[ ! -f "/etc/postgresql/${PGVERSION}/main/postgresql.conf" ]]; then
+  for cluster_conf in /etc/postgresql/*/main/postgresql.conf; do
+    if [[ -f "${cluster_conf}" ]]; then
+      other_ver="$(basename "$(dirname "$(dirname "${cluster_conf}")")")"
+      if [[ "${other_ver}" != "${PGVERSION}" ]]; then
+        sudo systemctl stop "postgresql@${other_ver}-main" >/dev/null 2>&1 || true
+      fi
+    fi
+  done
+  sudo pg_createcluster --port=5432 "${PGVERSION}" main
+  sudo systemctl daemon-reload
+fi
+
 pg_config_bin="/usr/lib/postgresql/${PGVERSION}/bin/pg_config"
 pg_includedir="$("${pg_config_bin}" --includedir-server)"
 pg_pkglibdir="$("${pg_config_bin}" --pkglibdir)"
@@ -40,10 +55,10 @@ llvm_config_bin="${LLVM_CONFIG:-}"
 if grep -qE '^\s*#define\s+USE_LLVM\s+1\b' "${pg_includedir}/pg_config.h"; then
   llvm_major=""
   if [[ -f "${pg_pkglibdir}/llvmjit.so" ]]; then
-    llvm_major="$(ldd "${pg_pkglibdir}/llvmjit.so" 2>/dev/null | grep -oE 'libLLVM-[0-9]+' | grep -oE '[0-9]+' | head -n1 || true)"
+    llvm_major="$(ldd "${pg_pkglibdir}/llvmjit.so" 2>/dev/null | grep -oE 'libLLVM(\.so\.|-)[0-9]+' | grep -oE '[0-9]+' | head -n1 || true)"
   fi
   if [[ -z "${llvm_major}" ]]; then
-    llvm_major="$(apt-cache depends "postgresql-${PGVERSION}" | grep -oE 'libllvm[0-9]+' | grep -oE '[0-9]+' | head -n1 || true)"
+    llvm_major="$(apt-cache depends "postgresql-${PGVERSION}-jit" "postgresql-${PGVERSION}" 2>/dev/null | grep -oE 'libllvm[0-9]+' | grep -oE '[0-9]+' | head -n1 || true)"
   fi
 
   if [[ -n "${llvm_major}" ]]; then
